@@ -15,27 +15,40 @@ from google import genai
 from config import RERANKER_MODEL, RERANKER_THRESHOLD, TOP_K_FINAL
 
 
-_SCORE_SCHEMA = {
+_BATCH_SCORE_SCHEMA = {
     "type": "object",
     "properties": {
-        "score": {
-            "type": "number",
-            "description": "Relevance score from 0 (irrelevant) to 10 (critical evidence)",
-        },
-        "reason": {
-            "type": "string",
-            "description": "One-sentence explanation for the score",
-        },
+        "scores": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "index": {
+                        "type": "integer",
+                        "description": "0-based index of the candidate chunk in this batch",
+                    },
+                    "score": {
+                        "type": "number",
+                        "description": "Relevance score from 0 (irrelevant) to 10 (critical evidence)",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "One-sentence explanation for the score",
+                    },
+                },
+                "required": ["index", "score", "reason"],
+            },
+        }
     },
-    "required": ["score", "reason"],
+    "required": ["scores"],
 }
 
 _SYSTEM_PROMPT = (
     "You are an expert SRE triaging a production incident. "
-    "Score the relevance of the provided document chunk to the incident query. "
+    "Score the relevance of each provided document chunk to the incident query. "
     "A score of 10 means the chunk is direct evidence (e.g. exact error log, root-cause commit, active alert). "
     "A score of 0 means completely unrelated. "
-    "Return ONLY valid JSON."
+    "Return ONLY valid JSON matching the schema with one entry per chunk index."
 )
 
 
@@ -43,41 +56,64 @@ class Reranker:
     """
     LLM-based reranker using gemini-3.7-flash.
 
-    For each candidate chunk:
-    - Prompts the model for a JSON score + reason
-    - Filters chunks below RERANKER_THRESHOLD
-    - Returns top TOP_K_FINAL chunks sorted by score descending
+    Scores candidates in batches (to avoid per-chunk rate limits and latency),
+    filters chunks below RERANKER_THRESHOLD, and returns top TOP_K_FINAL
+    chunks sorted by score descending.
     """
 
-    def __init__(self, client: genai.Client, inter_call_delay: float = 0.1):
+    def __init__(
+        self,
+        client: genai.Client,
+        inter_call_delay: float = 0.1,
+        batch_size: int = 15,
+    ):
         self.client = client
         self.delay = inter_call_delay
+        self.batch_size = batch_size
 
     def rerank(self, query: str, candidates: list[dict]) -> list[dict]:
-        """Score all candidates and return the highest-scoring ones."""
+        """Score all candidates in batches and return the highest-scoring ones."""
+        if not candidates:
+            return []
+
         scored: list[dict] = []
-        for candidate in candidates:
-            score, reason = self._score(query, candidate)
-            if score >= RERANKER_THRESHOLD:
-                candidate = {**candidate, "reranker_score": score, "reranker_reason": reason}
-                scored.append(candidate)
-            if self.delay > 0:
+        for start in range(0, len(candidates), self.batch_size):
+            batch = candidates[start : start + self.batch_size]
+            batch_scores = self._score_batch(query, batch)
+            for idx, candidate in enumerate(batch):
+                score, reason = batch_scores.get(idx, (0.0, "not scored"))
+                if score >= RERANKER_THRESHOLD:
+                    scored.append(
+                        {
+                            **candidate,
+                            "reranker_score": score,
+                            "reranker_reason": reason,
+                        }
+                    )
+            if self.delay > 0 and start + self.batch_size < len(candidates):
                 time.sleep(self.delay)
 
         scored.sort(key=lambda x: x["reranker_score"], reverse=True)
         return scored[:TOP_K_FINAL]
 
-    def _score(self, query: str, candidate: dict) -> tuple[float, str]:
-        meta = candidate.get("metadata", {})
-        source = meta.get("source", "unknown").upper()
-        doc_id = meta.get("doc_id", "")
-        text = candidate["text"]
+    def _score_batch(
+        self, query: str, batch: list[dict]
+    ) -> dict[int, tuple[float, str]]:
+        """Score a batch of candidates in a single Gemini call."""
+        chunks_block: list[str] = []
+        for idx, candidate in enumerate(batch):
+            meta = candidate.get("metadata", {})
+            source = meta.get("source", "unknown").upper()
+            doc_id = meta.get("doc_id", "")
+            text = candidate["text"][:1000]
+            chunks_block.append(
+                f"### Chunk [{idx}]\nSource: {source} | ID: {doc_id}\n{text}"
+            )
 
         user_prompt = (
             f"## Incident Query\n{query}\n\n"
-            f"## Document Chunk\n"
-            f"Source: {source} | ID: {doc_id}\n\n"
-            f"{text[:1500]}"  # truncate very long chunks
+            f"## Document Chunks ({len(batch)} total)\n\n"
+            + "\n\n".join(chunks_block)
         )
 
         try:
@@ -88,11 +124,22 @@ class Reranker:
                 response_format={
                     "type": "text",
                     "mime_type": "application/json",
-                    "schema": _SCORE_SCHEMA,
+                    "schema": _BATCH_SCORE_SCHEMA,
                 },
             )
             data = json.loads(response.output_text)
-            return float(data.get("score", 0.0)), str(data.get("reason", ""))
+            results: dict[int, tuple[float, str]] = {}
+            for item in data.get("scores", []):
+                idx = int(item["index"])
+                results[idx] = (float(item.get("score", 0.0)), str(item.get("reason", "")))
+            return results
         except Exception as e:
-            return 0.0, f"scoring error: {e}"
+            print(f"[reranker] batch scoring error: {e}", flush=True)
+            # Fall back to vector similarity so investigation still completes
+            fallback: dict[int, tuple[float, str]] = {}
+            for idx, candidate in enumerate(batch):
+                dist = float(candidate.get("distance", 0.5))
+                sim_score = max(RERANKER_THRESHOLD, min(10.0, (1.0 - dist) * 10.0))
+                fallback[idx] = (sim_score, f"vector-similarity fallback ({e})")
+            return fallback
 
