@@ -240,23 +240,26 @@ if investigate_btn and query_input.strip():
     elif not st.session_state.investigator.is_indexed():
         st.warning("⚠️ Vector store is empty. Click '📥 Ingest All' in the sidebar first.")
     else:
-        investigator = Investigator(enabled_sources=enabled_sources or ALL_SOURCES, api_key=api_key)
+        try:
+            investigator = Investigator(enabled_sources=enabled_sources or ALL_SOURCES, api_key=api_key)
 
-        with st.spinner("🔍 Retrieving evidence..."):
-            candidates = investigator.retriever.retrieve(query_input)
+            with st.spinner("🔍 Retrieving evidence..."):
+                candidates = investigator.retriever.retrieve(query_input)
 
-        with st.spinner(f"📊 Reranking {len(candidates)} candidates with Gemini Flash..."):
-            ranked = investigator.reranker.rerank(query_input, candidates)
+            with st.spinner(f"📊 Reranking {len(candidates)} candidates with Gemini Flash..."):
+                ranked = investigator.reranker.rerank(query_input, candidates)
 
-        with st.spinner("🤖 Generating incident report with Gemini 2.5 Pro..."):
-            report = investigator.generator.generate(query_input, ranked)
+            with st.spinner("🤖 Generating incident report with Gemini..."):
+                report = investigator.generator.generate(query_input, ranked)
 
-        st.session_state.report = report
-        st.session_state.pipeline_meta = {
-            "candidates_count": len(candidates),
-            "ranked_count": len(ranked),
-            "sources_in_context": list({c["metadata"].get("source", "") for c in ranked}),
-        }
+            st.session_state.report = report
+            st.session_state.pipeline_meta = {
+                "candidates_count": len(candidates),
+                "ranked_count": len(ranked),
+                "sources_in_context": list({c["metadata"].get("source", "") for c in ranked}),
+            }
+        except Exception as e:
+            st.error(f"Investigation failed: {e}")
 
 # ── Report display ────────────────────────────────────────────────────────────
 if st.session_state.report:

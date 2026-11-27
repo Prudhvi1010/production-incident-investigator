@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 
 from config import ALL_SOURCES
 from src.ingestors import get_all_ingestors, BaseIngestor
@@ -47,7 +48,10 @@ class Investigator:
                 "GEMINI_API_KEY not set. Add it to your .env file or pass api_key= argument."
             )
 
-        self.client = genai.Client(api_key=api_key)
+        self.client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=30000),
+        )
         self.enabled_sources = enabled_sources or ALL_SOURCES
 
         self.embedder = Embedder(self.client)

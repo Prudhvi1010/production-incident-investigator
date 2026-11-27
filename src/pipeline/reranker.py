@@ -12,7 +12,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from google import genai
-from config import RERANKER_MODEL, RERANKER_THRESHOLD, TOP_K_FINAL
+from google.genai import types
+from config import RERANKER_FALLBACK_MODELS, RERANKER_THRESHOLD, TOP_K_FINAL
+from src.pipeline.llm_fallback import generate_with_fallback
 
 
 _BATCH_SCORE_SCHEMA = {
@@ -117,17 +119,18 @@ class Reranker:
         )
 
         try:
-            response = self.client.interactions.create(
-                model=RERANKER_MODEL,
-                input=user_prompt,
-                system_instruction=_SYSTEM_PROMPT,
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": _BATCH_SCORE_SCHEMA,
-                },
+            raw_text, used_model = generate_with_fallback(
+                client=self.client,
+                models=RERANKER_FALLBACK_MODELS,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=_SYSTEM_PROMPT,
+                    response_mime_type="application/json",
+                    response_schema=_BATCH_SCORE_SCHEMA,
+                ),
+                label="reranker",
             )
-            data = json.loads(response.output_text)
+            data = json.loads(raw_text)
             results: dict[int, tuple[float, str]] = {}
             for item in data.get("scores", []):
                 idx = int(item["index"])

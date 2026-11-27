@@ -10,8 +10,25 @@ CHROMA_PERSIST_DIR = BASE_DIR / ".chroma_db"
 
 # ── Gemini models ─────────────────────────────────────────────────────────────
 EMBEDDING_MODEL = "gemini-embedding-001"   # text embeddings
-LLM_MODEL = "gemini-3.1-pro-preview"      # root-cause generation (deep reasoning)
-RERANKER_MODEL = "gemini-3.7-flash"       # fast relevance scoring
+LLM_MODEL = "gemini-3-flash-preview"       # root-cause generation (structured JSON)
+RERANKER_MODEL = "gemini-3.1-flash-lite"   # fast relevance scoring
+
+# Ordered fallback chains when primary models are overloaded (503) or rate-limited (429)
+LLM_FALLBACK_MODELS: list[str] = [
+    LLM_MODEL,
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.1-pro-preview",
+]
+RERANKER_FALLBACK_MODELS: list[str] = [
+    RERANKER_MODEL,
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash",
+    "gemini-3.7-flash",
+]
 
 # ── Retrieval settings ────────────────────────────────────────────────────────
 TOP_K_PER_SOURCE = 6      # chunks fetched from ChromaDB per source

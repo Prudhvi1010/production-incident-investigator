@@ -10,8 +10,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from google import genai
-from config import LLM_MODEL
+from google.genai import types
+from config import LLM_FALLBACK_MODELS
 from src.models.incident_report import IncidentReport
+from src.pipeline.llm_fallback import generate_with_fallback
 
 
 # ── JSON schema for structured output ────────────────────────────────────────
@@ -93,18 +95,19 @@ class Generator:
         context = self._build_context(ranked_chunks)
         user_prompt = self._build_prompt(query, ranked_chunks, context)
 
-        response = self.client.interactions.create(
-            model=LLM_MODEL,
-            input=user_prompt,
-            system_instruction=_SYSTEM_PROMPT,
-            response_format={
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": _REPORT_SCHEMA,
-            },
+        raw_text, _ = generate_with_fallback(
+            client=self.client,
+            models=LLM_FALLBACK_MODELS,
+            contents=user_prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=_SYSTEM_PROMPT,
+                response_mime_type="application/json",
+                response_schema=_REPORT_SCHEMA,
+            ),
+            label="generator",
         )
 
-        data = json.loads(response.output_text)
+        data = json.loads(raw_text)
         return IncidentReport(**data)
 
     def _build_context(self, chunks: list[dict]) -> str:
@@ -117,7 +120,7 @@ class Generator:
             header = (
                 f"[{i}] SOURCE={meta.get('source', '').upper()} "
                 f"| ID={meta.get('doc_id', '')} "
-                f"| RELEVANCE={score:.1f}/10",
+                f"| RELEVANCE={score:.1f}/10"
             )
             if reason:
                 header += f" | WHY={reason}"
