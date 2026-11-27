@@ -3,16 +3,20 @@ app.py — Streamlit UI for the Production Incident Investigator RAG.
 
 Run: streamlit run app.py
 """
+import os
 import sys
 import json
 import time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
+from dotenv import load_dotenv
 import streamlit as st
 from config import ALL_SOURCES, SOURCE_ICONS, SOURCE_COLORS
 from src.investigator import Investigator
 from src.models.incident_report import IncidentReport
+
+load_dotenv()
 
 # ── Page config ───────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -73,6 +77,18 @@ if "pipeline_meta" not in st.session_state:
     st.session_state.pipeline_meta = None
 if "api_key_set" not in st.session_state:
     st.session_state.api_key_set = False
+if "query_text" not in st.session_state:
+    st.session_state.query_text = ""
+
+
+def _get_configured_api_key() -> str:
+    """Read GEMINI_API_KEY from Streamlit secrets or environment variables."""
+    try:
+        if "GEMINI_API_KEY" in st.secrets:
+            return str(st.secrets["GEMINI_API_KEY"]).strip()
+    except Exception:
+        pass
+    return os.getenv("GEMINI_API_KEY", "").strip()
 
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
@@ -81,12 +97,23 @@ with st.sidebar:
 
     # API Key
     st.subheader("🔑 Gemini API Key")
-    api_key = st.text_input(
-        "API Key",
-        type="password",
-        placeholder="AIza...",
-        help="Get your key at ai.google.dev",
-    )
+    configured_key = _get_configured_api_key()
+    if configured_key:
+        st.success("✅ API key loaded from secrets / .env")
+        api_key_override = st.text_input(
+            "Override API Key (optional)",
+            type="password",
+            placeholder="AIza...",
+            help="Leave blank to use the configured key.",
+        )
+        api_key = api_key_override.strip() or configured_key
+    else:
+        api_key = st.text_input(
+            "API Key",
+            type="password",
+            placeholder="AIza...",
+            help="Get your key at ai.google.dev",
+        ).strip()
 
     st.divider()
 
@@ -186,14 +213,13 @@ sample_queries = [
     "Give me a complete timeline of the March 15 payment incident",
 ]
 cols = st.columns(2)
-selected_sample = None
 for i, sq in enumerate(sample_queries):
     if cols[i % 2].button(sq, use_container_width=True, key=f"sample_{i}"):
-        selected_sample = sq
+        st.session_state.query_text = sq
 
 query_input = st.text_area(
     "🔎 Describe the incident",
-    value=selected_sample or "",
+    key="query_text",
     placeholder="e.g. Payment service returning 500 errors after 2pm deployment — what is the root cause?",
     height=90,
 )
